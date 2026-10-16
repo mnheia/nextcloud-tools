@@ -1,4 +1,4 @@
-Copyright (c) 2026, Mnheia <mnheia@gmail.com>
+Copyright (c) 2026, mnheia
 
 # nextcloud-tools
 Bash utilities for Nextcloud maintenance, updates, permissions, file reindexing and Apache/Nextcloud log auditing.
