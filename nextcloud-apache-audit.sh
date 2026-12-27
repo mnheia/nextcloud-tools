@@ -15,7 +15,9 @@ set -Eeuo pipefail
 #   ./nextcloud-apache-audit.sh /var/log/nextcloud /var/log/apache2
 #   NEXTCLOUD_LOG_DIR=/var/log/nextcloud APACHE_LOG_DIR=/var/log/apache2 ./nextcloud-apache-audit.sh
 
-DEFAULT_NEXTCLOUD_LOG_DIR="/path/to/nextcloud/data"
+NC_DIR="${NC_DIR:-/var/www/nextcloud}"
+WEB_USER="${WEB_USER:-www-data}"
+PHP_BIN="${PHP_BIN:-/usr/bin/php}"
 DEFAULT_APACHE_LOG_DIR="/var/log/apache2"
 
 if (( $# > 2 )); then
@@ -32,6 +34,7 @@ Examples:
   NEXTCLOUD_LOG_DIR=/var/log/nextcloud APACHE_LOG_DIR=/var/log/apache2 $0
 
 Positional arguments take precedence over environment variables.
+Without a directory override, occ detects the configured logfile or data directory.
 
 Useful environment overrides:
   LOOKBACK_HOURS=24
@@ -41,7 +44,37 @@ EOF
     exit 0
 fi
 
-NEXTCLOUD_LOG_DIR="${1:-${NEXTCLOUD_LOG_DIR:-$DEFAULT_NEXTCLOUD_LOG_DIR}}"
+NEXTCLOUD_LOG_DIR="${1:-${NEXTCLOUD_LOG_DIR:-}}"
+
+nc_get() {
+    sudo -u "$WEB_USER" "$PHP_BIN" -d apc.enable_cli=1 "$NC_DIR/occ" config:system:get "$1"
+}
+
+if [[ -z "$NEXTCLOUD_LOG_DIR" ]]; then
+    # Optional keys can be absent, so first confirm occ can read the instance.
+    if ! nc_data="$(nc_get datadirectory)" || [[ "$nc_data" != /* || "$nc_data" == / ]]; then
+        echo "ERROR: Cannot read datadirectory via occ. Specify NEXTCLOUD_LOG_DIR explicitly." >&2
+        exit 1
+    fi
+    nc_type="$(nc_get log_type || true)"
+    if [[ "${nc_type:-file}" != file ]]; then
+        echo "ERROR: Nextcloud uses $nc_type logging. Specify a directory with exported Nextcloud logs." >&2
+        exit 1
+    fi
+    nc_file="$(nc_get logfile || true)"
+    if [[ -z "$nc_file" || "$nc_file" == nextcloud.log ]]; then
+        NEXTCLOUD_LOG_DIR="${nc_data%/}"
+    elif [[ "$nc_file" == /* && "$nc_file" != */ ]]; then
+        NEXTCLOUD_LOG_DIR="${nc_file%/*}"
+        NEXTCLOUD_LOG_DIR="${NEXTCLOUD_LOG_DIR:-/}"
+        if [[ "${nc_file##*/}" != nextcloud.log ]]; then
+            NEXTCLOUD_LOG_GLOB="${NEXTCLOUD_LOG_GLOB:-${nc_file##*/}*}"
+        fi
+    else
+        echo "ERROR: Ambiguous logfile path: $nc_file. Specify NEXTCLOUD_LOG_DIR explicitly." >&2
+        exit 1
+    fi
+fi
 APACHE_LOG_DIR="${2:-${APACHE_LOG_DIR:-$DEFAULT_APACHE_LOG_DIR}}"
 
 # Normalize trailing slashes except for root.
