@@ -281,15 +281,27 @@ is_config_true() {
     [[ "${value}" == "true" || "${value}" == "1" || "${value}" == "yes" || "${value}" == "on" ]]
 }
 
-get_data_dir() {
-    local data_dir
-    data_dir="$(get_config_value datadirectory || true)"
+resolve_data_dir() {
+    local configured marker
+    NC_DIR="${NC_DIR%/}"
+    [[ "$NC_DIR" == /* && "$NC_DIR" != / ]] || fail "An absolute Nextcloud installation path is required"
+    configured="$(run_as_web config:system:get datadirectory)" \
+        || fail "Could not read Nextcloud datadirectory via occ"
+    NC_DATA="${configured%/}"
 
-    if [[ -z "${data_dir}" ]]; then
-        data_dir="${NC_DIR}/data"
-    fi
-
-    echo "${data_dir}"
+    # Only the two supported layouts may be targeted by root ownership changes.
+    case "$NC_DATA" in
+        "$NC_DIR/data"|"${NC_DIR%/*}/data") ;;
+        *) fail "Unexpected Nextcloud data directory: $NC_DATA" ;;
+    esac
+    [[ -d "$NC_DATA" && ! -L "$NC_DATA" ]] || fail "Missing or linked data directory: $NC_DATA"
+    for marker in "$NC_DATA/.ncdata" "$NC_DATA/.ocdata"; do
+        if [[ -f "$marker" && ! -L "$marker" ]]; then
+            log "Using Nextcloud data directory: $NC_DATA"
+            return 0
+        fi
+    done
+    fail "No Nextcloud data marker found in $NC_DATA"
 }
 
 safe_copy_config_snapshot() {
@@ -394,7 +406,8 @@ backup_database() {
         sqlite3)
             local sqlite_path
 
-            sqlite_path="${NC_DIR}/data/${dbname}"
+            sqlite_path="${NC_DATA}/${dbname}.db"
+            [[ -f "$sqlite_path" ]] || sqlite_path="${NC_DATA}/${dbname}"
             [[ -f "${sqlite_path}" ]] || fail "SQLite database file not found: ${sqlite_path}"
 
             cp -a "${sqlite_path}" "${BACKUP_DIR}/database-sqlite-${DATE}.sqlite3"
@@ -437,7 +450,7 @@ backup_files() {
 
     if [[ "${BACKUP_DATA}" == "true" ]]; then
         local data_dir
-        data_dir="$(get_data_dir)"
+        data_dir="$NC_DATA"
 
         if [[ -d "${data_dir}" ]]; then
             log "Backing up data directory: ${data_dir}"
@@ -534,8 +547,8 @@ chmod_core_tree() {
         chmod 0644 "${NC_DIR}/.htaccess"
     fi
 
-    if [[ -f "${NC_DIR}/data/.htaccess" ]]; then
-        chmod 0644 "${NC_DIR}/data/.htaccess"
+    if [[ -f "${NC_DATA}/.htaccess" && ! -L "${NC_DATA}/.htaccess" ]]; then
+        chmod 0644 "${NC_DATA}/.htaccess"
     fi
 }
 
@@ -555,18 +568,18 @@ apply_update_permissions() {
         chown -R "${WEB_USER}:${WEB_GROUP}" "${item}" >> "${LOG_FILE}" 2>&1
     done < <(find "${NC_DIR}" -mindepth 1 -maxdepth 1 -not -name "data" -print0)
 
-    if [[ "${TOUCH_DATA_PERMISSIONS}" == "true" && -d "${NC_DIR}/data" ]]; then
+    if [[ "${TOUCH_DATA_PERMISSIONS}" == "true" && -d "${NC_DATA}" ]]; then
         log "Also touching data directory permissions because TOUCH_DATA_PERMISSIONS=true"
-        chown -R "${WEB_USER}:${WEB_GROUP}" "${NC_DIR}/data" >> "${LOG_FILE}" 2>&1
+        chown -R "${WEB_USER}:${WEB_GROUP}" "${NC_DATA}" >> "${LOG_FILE}" 2>&1
     fi
 
     chmod_core_tree
 
-    if [[ -d "${NC_DIR}/data" ]]; then
-        chown "${WEB_USER}:${WEB_GROUP}" "${NC_DIR}/data" || true
+    if [[ -d "${NC_DATA}" ]]; then
+        chown "${WEB_USER}:${WEB_GROUP}" "${NC_DATA}" || true
 
-        if [[ -f "${NC_DIR}/data/.htaccess" ]]; then
-            chown "${ROOT_USER}:${WEB_GROUP}" "${NC_DIR}/data/.htaccess" || true
+        if [[ -f "${NC_DATA}/.htaccess" && ! -L "${NC_DATA}/.htaccess" ]]; then
+            chown "${ROOT_USER}:${WEB_GROUP}" "${NC_DATA}/.htaccess" || true
         fi
     fi
 
@@ -578,7 +591,6 @@ restore_locked_permissions() {
 
     # Do not create ${NC_DIR}/assets here.
     # A root-level assets directory breaks Nextcloud updater validation.
-    mkdir -p "${NC_DIR}/data"
     mkdir -p "${NC_DIR}/updater"
 
     chmod_core_tree
@@ -604,13 +616,13 @@ restore_locked_permissions() {
     [[ -d "${NC_DIR}/themes" ]] && chown -R "${WEB_USER}:${WEB_GROUP}" "${NC_DIR}/themes" >> "${LOG_FILE}" 2>&1
     [[ -d "${NC_DIR}/updater" ]] && chown -R "${WEB_USER}:${WEB_GROUP}" "${NC_DIR}/updater" >> "${LOG_FILE}" 2>&1
 
-    if [[ -d "${NC_DIR}/data" ]]; then
+    if [[ -d "${NC_DATA}" ]]; then
         if [[ "${TOUCH_DATA_PERMISSIONS}" == "true" ]]; then
             log "Recursively setting data ownership because TOUCH_DATA_PERMISSIONS=true"
-            chown -R "${WEB_USER}:${WEB_GROUP}" "${NC_DIR}/data" >> "${LOG_FILE}" 2>&1
+            chown -R "${WEB_USER}:${WEB_GROUP}" "${NC_DATA}" >> "${LOG_FILE}" 2>&1
         else
             log "Setting only top-level data directory ownership"
-            chown "${WEB_USER}:${WEB_GROUP}" "${NC_DIR}/data" >> "${LOG_FILE}" 2>&1 || true
+            chown "${WEB_USER}:${WEB_GROUP}" "${NC_DATA}" >> "${LOG_FILE}" 2>&1 || true
         fi
     fi
 
@@ -621,9 +633,9 @@ restore_locked_permissions() {
         chown "${ROOT_USER}:${WEB_GROUP}" "${NC_DIR}/.htaccess"
     fi
 
-    if [[ -f "${NC_DIR}/data/.htaccess" ]]; then
-        chmod 0644 "${NC_DIR}/data/.htaccess"
-        chown "${ROOT_USER}:${WEB_GROUP}" "${NC_DIR}/data/.htaccess"
+    if [[ -f "${NC_DATA}/.htaccess" && ! -L "${NC_DATA}/.htaccess" ]]; then
+        chmod 0644 "${NC_DATA}/.htaccess"
+        chown "${ROOT_USER}:${WEB_GROUP}" "${NC_DATA}/.htaccess"
     fi
 
     log "Locked-down permissions restored"
@@ -1268,6 +1280,7 @@ main() {
     acquire_lock
     preflight
     check_for_server_update
+    resolve_data_dir
     choose_backup_dir
     check_known_updater_blockers
     safe_copy_config_snapshot

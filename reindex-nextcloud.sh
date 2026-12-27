@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-NCPATH="${NCPATH:-/var/www/nextcloud}"
+# occ reads the active data directory from Nextcloud configuration.
+NCPATH="${NCPATH:-${NC_DIR:-/var/www/nextcloud}}"
 OCC="${NCPATH}/occ"
 PHP="${PHP:-/usr/bin/php}"
 WEBUSER="${WEBUSER:-www-data}"
